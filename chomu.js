@@ -91,8 +91,8 @@ export async function requestTicket({
     Object.assign(body, { match: true, exclude_session: excludeSession });
   } else if (session == null) {
     if (visibility === 'public') {
-      if (!Number.isInteger(maxPlayers) || maxPlayers < 1 || maxPlayers > 6000) {
-        throw new RangeError('A public room needs an integer maxPlayers between 1 and 6000');
+      if (!Number.isInteger(maxPlayers) || maxPlayers < 1) {
+        throw new RangeError('A public room needs a positive integer maxPlayers');
       }
       body.max_players = maxPlayers;
       body.room_name = roomName;
@@ -174,6 +174,7 @@ const gameUnavailable = 'This game is unavailable. Check the game link or try ag
 const publicErrors = {
   403: [gameUnavailable],
   404: ['This room is unavailable. Choose another room.', gameUnavailable],
+  422: [/^A room in this game can have at most \d+ players\.$/],
   429: ['Too many new players. Try again later.'],
   503: ['Unable to connect to this game. Try again later.'],
 };
@@ -181,7 +182,8 @@ const publicErrors = {
 async function requestError(response) {
   const messages = publicErrors[response.status];
   const detail = messages && (await response.json().catch(() => null))?.detail;
-  const message = messages?.includes(detail) ? detail : `Chomu request failed (HTTP ${response.status}).`;
+  const known = messages?.some((message) => message === detail || message.test?.(detail));
+  const message = known ? detail : `Chomu request failed (HTTP ${response.status}).`;
   return Object.assign(new Error(message), { status: response.status });
 }
 

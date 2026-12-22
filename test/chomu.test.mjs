@@ -157,18 +157,18 @@ test('only a public create sends a room limit', async (t) => {
   installHost();
   const requests = mockAllocator(t, grant, grant, grant, grant);
   const client = new sdk.Chomu({ projectKey: projectKey() });
-  for (const maxPlayers of [undefined, 0, 6001, 1.5, '8', null]) {
+  for (const maxPlayers of [undefined, 0, -1, 1.5, '8', null]) {
     await assert.rejects(client.createRoom({ visibility: 'public', maxPlayers }), RangeError);
   }
   await assert.rejects(client.createRoom({ maxPlayers: 8 }), TypeError);
   await assert.rejects(client.createRoom({ visibility: 'typo' }), TypeError);
-  for (const maxPlayers of [1, 6000]) {
+  for (const maxPlayers of [1, 1_000_000]) {
     await client.createRoom({ visibility: 'public', maxPlayers });
   }
   const publicRoom = await client.createRoom({ visibility: 'public', maxPlayers: 8, host: 'west.test' });
   await publicRoom.reconnect();
   assert.deepEqual(requests.map((r) => r.body), [
-    { max_players: 1 }, { max_players: 6000 }, { max_players: 8 }, { session: grant.session },
+    { max_players: 1 }, { max_players: 1_000_000 }, { max_players: 8 }, { session: grant.session },
   ]);
 });
 
@@ -422,9 +422,12 @@ test('room closure does not expose transport diagnostics', async () => {
 test('games receive actionable HTTP messages only for their matching status', async (t) => {
   const unavailable = 'This game is unavailable. Check the game link or try again later.';
   const roomGone = 'This room is unavailable. Choose another room.';
+  const roomSize = 'A room in this game can have at most 10 players.';
   const requests = [
     [403, unavailable, unavailable], [404, roomGone, roomGone],
     [429, unavailable, 'Chomu request failed (HTTP 429).'],
+    [422, roomSize, roomSize], [422, `${roomSize} test detail`, 'Chomu request failed (HTTP 422).'],
+    [422, [{ msg: 'test detail' }], 'Chomu request failed (HTTP 422).'], [404, roomSize, 'Chomu request failed (HTTP 404).'],
     [404, { internal: 'test detail' }, 'Chomu request failed (HTTP 404).'],
   ];
   mockAllocator(t, ...requests.map(([status, detail]) => Response.json({ detail }, { status })));
