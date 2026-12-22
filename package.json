@@ -1,0 +1,12 @@
+{
+  "name": "chomu",
+  "version": "0.3.0",
+  "description": "Browser SDK for Chomu managed multiplayer: create a room, share its ID, and relay messages between players over WebTransport.",
+  "type": "module",
+  "main": "chomu.js",
+  "exports": "./chomu.js",
+  "files": ["chomu.js", "NOTICE"],
+  "license": "Apache-2.0",
+  "homepage": "https://chomu.ai",
+  "keywords": ["multiplayer", "webtransport", "browser", "game", "realtime", "rooms", "netcode"]
+}
