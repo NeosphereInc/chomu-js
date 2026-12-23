@@ -9,7 +9,7 @@ Use the JavaScript SDK in the browser to create a room and invite a second playe
 Import it straight from chomu.ai in a module script. No build step is needed.
 
 ```js
-import { Chomu, relayed } from 'https://chomu.ai/sdk/chomu-0.3.0.js';
+import { Chomu, relayed } from 'https://chomu.ai/sdk/chomu-0.3.1.js';
 ```
 
 ## Example
@@ -17,7 +17,7 @@ import { Chomu, relayed } from 'https://chomu.ai/sdk/chomu-0.3.0.js';
 Sign in at [chomu.ai](https://chomu.ai) and copy your project key from the Keys panel.
 
 ```js
-import { Chomu, relayed } from 'https://chomu.ai/sdk/chomu-0.3.0.js';
+import { Chomu, relayed } from 'https://chomu.ai/sdk/chomu-0.3.1.js';
 
 const chomu = new Chomu({ projectKey: 'pk_your_project_key' });
 const invite = new URL(location.href);

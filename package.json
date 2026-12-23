@@ -1,6 +1,6 @@
 {
   "name": "chomu",
-  "version": "0.3.0",
+  "version": "0.3.1",
   "description": "Browser SDK for Chomu managed multiplayer: create a room, share its ID, and relay messages between players over WebTransport.",
   "type": "module",
   "main": "chomu.js",

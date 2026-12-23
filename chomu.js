@@ -258,15 +258,25 @@ async function openRoom(transport, ticket, grant, { allocator, projectKey, stora
     throw error;
   }
 
-  const datagrams = transport.datagrams.writable.getWriter();
+  // Safari has only createWritable. Older Chrome and Firefox have only writable.
+  const datagrams = (transport.datagrams.createWritable?.() ?? transport.datagrams.writable).getWriter();
   const player = {
     player: BigInt(grant.player),
     session: grant.session,
     closed,
     /** An event: reliable and in order. */
-    send: (channel, payload) => writeMessage(writer, concat(u32(1 + payload.length), [channel], payload)),
+    send: async (channel, payload) => {
+      if (!Number.isInteger(channel) || channel < 0 || channel >= PRESENCE) {
+        throw new TypeError('A channel is a whole number from 0 to 254');
+      }
+      requireBytes(payload);
+      return writeMessage(writer, concat(u32(1 + payload.length), [channel], payload));
+    },
     /** An input: a datagram that may arrive late, out of order or not at all. */
-    input: (seq, payload) => writeMessage(datagrams, concat(u32(seq), payload)),
+    input: async (seq, payload) => {
+      requireBytes(payload);
+      return writeMessage(datagrams, concat(u32(seq), payload));
+    },
     close: () => transport.close({ closeCode: 0, reason: '' }),
     /** Joins the same room again as this player, with the same name. If this
      * connection is still open, the new connection replaces it. Resolves to
@@ -274,19 +284,32 @@ async function openRoom(transport, ticket, grant, { allocator, projectKey, stora
     reconnect: () => join({ allocator, projectKey, storage, playerName, onFrame, onDatagram, session: grant.session }),
   };
   (async () => {
-    for (let frame; (frame = await frames.next()); ) onFrame(frame[0], frame.subarray(1));
+    for (let frame; (frame = await frames.next()); ) deliver(onFrame, frame);
   })();
   (async () => {
     const reader = transport.datagrams.readable.getReader();
     try {
       for (let read; !(read = await reader.read()).done; ) {
-        onDatagram(read.value[0], read.value.subarray(1));
+        deliver(onDatagram, read.value);
       }
     } catch {
       // The connection closed. `closed` says how.
     }
   })();
   return player;
+}
+
+/** Call the game's handler. The browser reports its error as uncaught, and later messages still arrive. */
+function deliver(handler, message) {
+  try {
+    handler(message[0], message.subarray(1));
+  } catch (error) {
+    reportError(error);
+  }
+}
+
+function requireBytes(payload) {
+  if (!(payload instanceof Uint8Array)) throw new TypeError('A message must be a Uint8Array');
 }
 
 async function writeMessage(writer, bytes) {

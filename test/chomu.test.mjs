@@ -71,6 +71,71 @@ test('onFrame hears a frame that arrives with the join answer', async (t) => {
   assert.deepEqual(frames, [[255, [7]]]);
 });
 
+test('a browser with only createWritable, like Safari, joins and sends datagrams', async (t) => {
+  const { inputs } = installHost();
+  const Transport = globalThis.WebTransport;
+  globalThis.WebTransport = class extends Transport {
+    constructor() {
+      super();
+      const { readable, writable } = this.datagrams;
+      this.datagrams = { readable, createWritable: () => writable };
+    }
+  };
+  mockAllocator(t, grant);
+  const room = await new sdk.Chomu({ projectKey: projectKey() }).createRoom();
+  await room.input(1, Uint8Array.of(8));
+  assert.deepEqual(inputs, [[1, 0, 0, 0, 8]]);
+});
+
+test('an error in a game handler is reported and later messages still arrive', async (t) => {
+  const reported = [];
+  globalThis.reportError = (error) => reported.push(error.message);
+  t.after(() => delete globalThis.reportError);
+  globalThis.WebTransport = class {
+    ready = Promise.resolve();
+    closed = new Promise(() => {});
+    datagrams = {
+      readable: new ReadableStream({ start: (c) => [1, 2, 3].forEach((n) => c.enqueue(Uint8Array.of(4, n))) }),
+      writable: new WritableStream(),
+    };
+    async createBidirectionalStream() {
+      return {
+        readable: new ReadableStream({
+          start: (c) => c.enqueue(Uint8Array.of(0, ...[1, 2, 3].flatMap((n) => [2, 0, 0, 0, 5, n]))),
+        }),
+        writable: new WritableStream(),
+      };
+    }
+  };
+  const heard = { frame: [], datagram: [] };
+  const failOnFirst = (kind) => (channel, payload) => {
+    heard[kind].push([channel, payload[0]]);
+    if (payload[0] === 1) throw new Error(`bug in ${kind} handler`);
+  };
+  await sdk.connect(grant, { onFrame: failOnFirst('frame'), onDatagram: failOnFirst('datagram') });
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.deepEqual(heard, { frame: [[5, 1], [5, 2], [5, 3]], datagram: [[4, 1], [4, 2], [4, 3]] });
+  assert.deepEqual(reported.sort(), ['bug in datagram handler', 'bug in frame handler']);
+});
+
+test('a message must be bytes, on a channel the game may use', async () => {
+  const host = installHost();
+  const room = await sdk.connect(grant);
+  await new Promise((resolve) => setImmediate(resolve));
+  host.frames.length = 0;
+  for (const payload of ['Hi', Float32Array.of(1.5), new ArrayBuffer(2), [1, 2], undefined]) {
+    await assert.rejects(room.send(1, payload), TypeError);
+    await assert.rejects(room.input(1, payload), TypeError);
+  }
+  for (const channel of [-1, 255, 300, 1.5, '1', undefined]) {
+    await assert.rejects(room.send(channel, Uint8Array.of(7)), TypeError);
+  }
+  assert.deepEqual([host.frames, host.inputs], [[], []]);
+  await room.send(0, Uint8Array.of(7));
+  await room.send(254, new Uint8Array(0));
+  assert.deepEqual(host.frames, [[2, 0, 0, 0, 0, 7], [1, 0, 0, 0, 254]]);
+});
+
 test('a project key is required', () => {
   for (const options of [undefined, {}, { projectKey: '' }, { projectKey: 7 }]) {
     assert.throws(() => new sdk.Chomu(options), TypeError);
