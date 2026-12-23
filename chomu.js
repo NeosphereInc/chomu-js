@@ -7,7 +7,7 @@ export const JOIN = 1;
 export const LEAVE = 2;
 
 const FULL = 5;
-const SESSION_ENDED = 6;
+const ROOM_UNAVAILABLE = 6;
 const NO_SEAT = 10;
 class JoinRefused extends Error {}
 const decoder = new TextDecoder();
@@ -40,7 +40,8 @@ export class Chomu {
     return asRoom(await join({ ...this.#config, ...options }));
   }
 
-  /** Connect a new player to the shared room. */
+  /** Connect a new player to the shared room. A room that has ended rejects
+   * with `status` 404 and `code` 6, and a full room with `code` 5. */
   async joinRoom(roomId, { playerName, onFrame, onDatagram } = {}) {
     if (typeof roomId !== 'string' || !roomId.trim()) throw new TypeError('A room ID is required');
     return asRoom(await join({ ...this.#config, session: roomId, playerName, onFrame, onDatagram }));
@@ -66,7 +67,7 @@ export class Chomu {
       try {
         return asRoom(await connect(grant, options));
       } catch (error) {
-        if (!(error instanceof JoinRefused) || (error.code !== FULL && error.code !== SESSION_ENDED)) throw error;
+        if (!(error instanceof JoinRefused) || (error.code !== FULL && error.code !== ROOM_UNAVAILABLE)) throw error;
         options.excludeSession = grant.session;
       }
     }
@@ -171,9 +172,10 @@ function save(storage, projectKey, token) {
 }
 
 const gameUnavailable = 'This game is unavailable. Check the game link or try again later.';
+const roomUnavailable = 'This room is unavailable. Create or join another room.';
 const publicErrors = {
   403: [gameUnavailable],
-  404: ['This room is unavailable. Choose another room.', gameUnavailable],
+  404: [roomUnavailable, gameUnavailable],
   422: [/^A room in this game can have at most \d+ players\.$/],
   429: ['Too many new players. Try again later.'],
   503: ['Unable to connect to this game. Try again later.'],
@@ -184,7 +186,13 @@ async function requestError(response) {
   const detail = messages && (await response.json().catch(() => null))?.detail;
   const known = messages?.some((message) => message === detail || message.test?.(detail));
   const message = known ? detail : `Chomu request failed (HTTP ${response.status}).`;
+  if (message === roomUnavailable) return roomError();
   return Object.assign(new Error(message), { status: response.status });
+}
+
+/** The one error for a room that has ended, whether the request or the join finds out. */
+function roomError() {
+  return Object.assign(new JoinRefused(roomUnavailable), { status: 404, code: ROOM_UNAVAILABLE });
 }
 
 async function readJson(response) {
@@ -247,10 +255,10 @@ async function openRoom(transport, ticket, grant, { allocator, projectKey, stora
   writer.write(concat(u32(ticket.length), ticket)).catch(() => {});
   const frames = frameReader(stream.readable.getReader());
   const answer = await frames.answer();
+  if (answer === ROOM_UNAVAILABLE) throw roomError();
   if (answer !== 0) {
     let message = 'Could not join the room.';
-    if (answer === FULL) message = 'This room is full. Choose another room.';
-    if (answer === SESSION_ENDED) message = 'This room has ended. Choose another room.';
+    if (answer === FULL) message = 'This room is full. Create or join another room.';
     if (answer === NO_SEAT) message = 'This game is full. Try again later.';
     const error = new JoinRefused(message);
     error.code = answer;

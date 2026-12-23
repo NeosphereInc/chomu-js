@@ -486,10 +486,9 @@ test('room closure does not expose transport diagnostics', async () => {
 
 test('games receive actionable HTTP messages only for their matching status', async (t) => {
   const unavailable = 'This game is unavailable. Check the game link or try again later.';
-  const roomGone = 'This room is unavailable. Choose another room.';
   const roomSize = 'A room in this game can have at most 10 players.';
   const requests = [
-    [403, unavailable, unavailable], [404, roomGone, roomGone],
+    [403, unavailable, unavailable], [404, unavailable, unavailable],
     [429, unavailable, 'Chomu request failed (HTTP 429).'],
     [422, roomSize, roomSize], [422, `${roomSize} test detail`, 'Chomu request failed (HTTP 422).'],
     [422, [{ msg: 'test detail' }], 'Chomu request failed (HTTP 422).'], [404, roomSize, 'Chomu request failed (HTTP 404).'],
@@ -498,13 +497,28 @@ test('games receive actionable HTTP messages only for their matching status', as
   mockAllocator(t, ...requests.map(([status, detail]) => Response.json({ detail }, { status })));
   const client = new sdk.Chomu({ projectKey: projectKey() });
   for (const [status, , message] of requests) {
-    await assert.rejects(client.joinRoom('1:2'), { status, message });
+    await assert.rejects(client.joinRoom('1:2'), (error) => {
+      assert.deepEqual({ ...error, message: error.message }, { status, message });
+      return true;
+    });
   }
 });
 
+test('a room that has ended gives one error, whether the request or the join finds out', async (t) => {
+  installHost(6);
+  const message = 'This room is unavailable. Create or join another room.';
+  mockAllocator(t, Response.json({ detail: message }, { status: 404 }), grant);
+  const client = new sdk.Chomu({ projectKey: projectKey() });
+  const [byRequest, byJoin] = [await client.joinRoom('1:2').catch((e) => e), await client.joinRoom('1:2').catch((e) => e)];
+  for (const error of [byRequest, byJoin]) {
+    assert.deepEqual({ ...error, message: error.message }, { status: 404, code: 6, message });
+  }
+  assert.equal(byRequest.constructor, byJoin.constructor);
+});
+
 test('a refused join reports its code without waiting for closure', { timeout: 1000 }, async () => {
-  for (const [code, message] of [[5, 'This room is full. Choose another room.'],
-    [6, 'This room has ended. Choose another room.'], [10, 'This game is full. Try again later.']]) {
+  for (const [code, message] of [[5, 'This room is full. Create or join another room.'],
+    [6, 'This room is unavailable. Create or join another room.'], [10, 'This game is full. Try again later.']]) {
     globalThis.WebTransport = class {
       ready = Promise.resolve();
       closed = new Promise(() => {});
