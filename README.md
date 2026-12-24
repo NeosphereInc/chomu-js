@@ -7,7 +7,8 @@ Use the JavaScript SDK in the browser to create a room and invite a second playe
 ## Links
 
 - [Home page](https://chomu.ai/home/): sign in, create a project and copy its key.
-- [Demo](https://chomu.ai/home/demo/): two players in one room, in two browsers.
+- [Demo](https://chomu.ai/home/demo/): Tugshot, an online arena game made with Godot. It runs in the browser.
+- [Two-player demo](https://chomu.ai/home/demo/dots/): two dots in one room, with its source in the page.
 - [Quickstart](https://chomu.ai/home/quickstart/): your first room, step by step.
 - [llms.txt](https://chomu.ai/llms.txt): a guide to every Chomu page, for AI agents.
 - [skill.md](https://chomu.ai/skill.md): teaches a coding agent to add Chomu to a game.
