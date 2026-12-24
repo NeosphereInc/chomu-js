@@ -2,7 +2,7 @@
 
 [Chomu](https://chomu.ai) is low-latency multiplayer infrastructure for games and AI agents. Create rooms, connect players and exchange real-time game data at scale.
 
-Use the JavaScript SDK in the browser to create a room and invite a second player by room ID. Chomu relays each message to the other players in the room. Your game decides what the message means.
+Use the JavaScript SDK in the browser to create a room and invite a second player by room ID or by a short room code. Chomu relays each message to the other players in the room. Your game decides what the message means.
 
 ## Links
 
@@ -46,7 +46,14 @@ await room.send(1, new TextEncoder().encode('Hello!'));
 
 The first request gets the browser a player token, which makes it one player of your game. The SDK keeps that player's token in the browser's storage, so every tab of one browser is the same player. To test several players in one browser, pass `storage: sessionStorage` to `new Chomu`, so each tab is its own player and keeps it across a reload.
 
-`joinRoom` rejects when the player cannot join. A room that has ended gives `error.status` 404 and `error.code` 6. A full room gives `error.code` 5.
+Every room has a code for friends, such as `K7R 4MX`. `room.code` is its six characters. A code works while its room is open, and is easy to read out. Show it in two groups of three. In the rare case that a room has no code, `room.code` is null and `room.id` still works. `joinRoom` takes a room ID or a code, as the player typed it: capitals, spaces and dashes don't matter. A code belongs to one game.
+
+```js
+if (room.code) console.log('Room code:', `${room.code.slice(0, 3)} ${room.code.slice(3)}`);
+const friend = await chomu.joinRoom('k7r 4mx', { onFrame });
+```
+
+`joinRoom` rejects when the player cannot join. A room that has ended gives `error.status` 404 and `error.code` 6, and so does a code that leads to no open room. A full room gives `error.code` 5. An address that tries many wrong codes has to wait a minute: a join by code then gives `error.status` 429 and a message the player can read. A join by room ID is not affected.
 
 `room.listPlayers()` lists everyone in the room, this player included, with each player's `id`, `name` (null without one) and `ping`. The ping is that player's round trip to the Chomu server in whole milliseconds, not the delay between two players. The call rejects if the connection closes or no answer comes within 5 seconds.
 

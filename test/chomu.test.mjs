@@ -4,7 +4,7 @@ import assert from 'node:assert/strict';
 import * as sdk from '../chomu.js';
 
 const grant = {
-  url: 'https://host.test', ticket: '', player: '18446744073709551615', session: '1:1',
+  url: 'https://host.test', ticket: '', player: '18446744073709551615', session: '1:1', code: 'K7R4MX',
 };
 const allocator = 'https://api.chomu.ai';
 
@@ -142,7 +142,7 @@ test('a project key is required', () => {
   }
 });
 
-test('a room keeps its ID, player and early event handlers across reconnects', async (t) => {
+test('a room keeps its ID, code, player and early event handlers across reconnects', async (t) => {
   const host = installHost();
   const requests = mockAllocator(t, grant, grant, grant);
   t.mock.method(Intl, 'DateTimeFormat', () => ({ resolvedOptions: () => ({ timeZone: 'America/Los_Angeles' }) }));
@@ -160,6 +160,7 @@ test('a room keeps its ID, player and early event handlers across reconnects', a
   const third = await second.reconnect();
   for (const room of [first, second, third]) {
     assert.equal(room.id, grant.session);
+    assert.equal(room.code, grant.code);
     assert.equal(room.player, BigInt(grant.player));
   }
   const url = 'https://api.chomu.ai/chomu/ticket';
@@ -340,6 +341,20 @@ test('without storage the token lasts only as long as the page', async (t) => {
   assert.deepEqual(requests.map((r) => r.token), ['Bearer guest-1', 'Bearer guest-1', 'Bearer guest-2']);
 });
 
+test('a typed room code goes to Chomu as it is, and a wrong one rejects like a room that has ended', async (t) => {
+  installHost();
+  const detail = 'This room is unavailable. Create or join another room.';
+  const requests = mockAllocator(t, grant, Response.json({ detail }, { status: 404 }), grant);
+  const client = new sdk.Chomu({ projectKey: projectKey() });
+  const room = await client.joinRoom('k7r 4mx');
+  assert.deepEqual([room.id, room.code], [grant.session, 'K7R4MX']);
+  await assert.rejects(client.joinRoom('K7R-4MY'), { status: 404, code: 6, message: detail });
+  // A reconnect uses the room's ID, which no wrong code can spend.
+  await room.reconnect();
+  assert.deepEqual(requests.map((r) => r.body), [{ session: 'k7r 4mx' }, { session: 'K7R-4MY' }, { session: '1:1' }]);
+  await assert.rejects(client.joinRoom('  '), TypeError);
+});
+
 test('a refused token is replaced by one new token and a second refusal reaches the game', async (t) => {
   installHost();
   const refusal = () => new Response('Unauthorized', { status: 401 });
@@ -492,6 +507,7 @@ test('games receive actionable HTTP messages only for their matching status', as
   const requests = [
     [403, unavailable, unavailable], [404, unavailable, unavailable],
     [429, unavailable, 'Chomu request failed (HTTP 429).'],
+    [429, 'Too many wrong codes. Try again in a minute.', 'Too many wrong codes. Try again in a minute.'],
     [422, roomSize, roomSize], [422, `${roomSize} test detail`, 'Chomu request failed (HTTP 422).'],
     [422, [{ msg: 'test detail' }], 'Chomu request failed (HTTP 422).'], [404, roomSize, 'Chomu request failed (HTTP 404).'],
     [404, { internal: 'test detail' }, 'Chomu request failed (HTTP 404).'],

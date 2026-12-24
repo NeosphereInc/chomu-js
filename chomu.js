@@ -34,7 +34,9 @@ export class Chomu {
     this.#config = { allocator, projectKey, storage };
   }
 
-  /** Create and connect. Share the returned room's id with other players.
+  /** Create and connect. Share the returned room's `code` or `id` with other
+   * players. The code is six characters and works while the room is open.
+   * It is null for the rare room without one, and the ID still works.
    * A public room may have a `roomName` for the room list. Any player may
    * have a `playerName`, which other players see when it joins. */
   async createRoom({ visibility, maxPlayers, roomName, playerName, onFrame, onDatagram } = {}) {
@@ -42,10 +44,12 @@ export class Chomu {
     return asRoom(await join({ ...this.#config, ...options }));
   }
 
-  /** Connect a new player to the shared room. A room that has ended rejects
-   * with `status` 404 and `code` 6, and a full room with `code` 5. */
+  /** Connect a new player to the shared room. `roomId` is the room's ID or
+   * its code, as a player typed it. A room that has ended, or a code that
+   * leads to no open room, rejects with `status` 404 and `code` 6, and a
+   * full room with `code` 5. */
   async joinRoom(roomId, { playerName, onFrame, onDatagram } = {}) {
-    if (typeof roomId !== 'string' || !roomId.trim()) throw new TypeError('A room ID is required');
+    if (typeof roomId !== 'string' || !roomId.trim()) throw new TypeError('A room ID or a room code is required');
     return asRoom(await join({ ...this.#config, session: roomId, playerName, onFrame, onDatagram }));
   }
 
@@ -77,8 +81,9 @@ export class Chomu {
   }
 }
 
-function asRoom({ session: id, player, send, input, listPlayers, close, closed, reconnect }) {
-  return { id, player, send, input, listPlayers, close, closed, reconnect: async () => asRoom(await reconnect()) };
+function asRoom({ session: id, code, player, send, input, listPlayers, close, closed, reconnect }) {
+  const again = async () => asRoom(await reconnect());
+  return { id, code, player, send, input, listPlayers, close, closed, reconnect: again };
 }
 
 /** Request a connection to a new or existing room. Set `session` to join
@@ -179,7 +184,7 @@ const publicErrors = {
   403: [gameUnavailable],
   404: [roomUnavailable, gameUnavailable],
   422: [/^A room in this game can have at most \d+ players\.$/],
-  429: ['Too many new players. Try again later.'],
+  429: ['Too many new players. Try again later.', 'Too many wrong codes. Try again in a minute.'],
   503: ['Unable to connect to this game. Try again later.'],
 };
 
@@ -297,6 +302,7 @@ async function openRoom(transport, ticket, grant, { allocator, projectKey, stora
   const player = {
     player: BigInt(grant.player),
     session: grant.session,
+    code: grant.code,
     closed,
     /** An event: reliable and in order. */
     send: async (channel, payload) => {
