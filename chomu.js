@@ -5,6 +5,8 @@ export const PRESENCE = 255;
 /** Presence kinds. A join may include a player name; a leave includes its close code. */
 export const JOIN = 1;
 export const LEAVE = 2;
+// The kind of a player list record. See `listPlayers`.
+const LISTED = 3;
 
 const FULL = 5;
 const ROOM_UNAVAILABLE = 6;
@@ -75,8 +77,8 @@ export class Chomu {
   }
 }
 
-function asRoom({ session: id, player, send, input, close, closed, reconnect }) {
-  return { id, player, send, input, close, closed, reconnect: async () => asRoom(await reconnect()) };
+function asRoom({ session: id, player, send, input, listPlayers, close, closed, reconnect }) {
+  return { id, player, send, input, listPlayers, close, closed, reconnect: async () => asRoom(await reconnect()) };
 }
 
 /** Request a connection to a new or existing room. Set `session` to join
@@ -112,7 +114,7 @@ export async function requestTicket({
 }
 
 /** Make a request as the player. A refused token, such as
- * one that expired, is replaced by a new registration once. */
+ * one that expired, is replaced by a new token once. */
 async function call({ allocator, projectKey, storage }, path, body, headers = {}) {
   let token = await playerToken(allocator, projectKey, storage);
   let response = await post(allocator, path, body, { ...headers, authorization: `Bearer ${token}` });
@@ -124,10 +126,10 @@ async function call({ allocator, projectKey, storage }, path, body, headers = {}
   return response;
 }
 
-/** The player's token for a project. The first need registers the player;
+/** The player's token for a project. The first need gets a new token;
  * the token is then kept in the store (localStorage by default) where the
  * browser allows it, and otherwise only for this page. Pass the token that was
- * `refused` to register again, unless another call or tab already has. */
+ * `refused` to get a new one, unless another call or tab already has. */
 function playerToken(allocator, projectKey, storage, refused) {
   if (!tokens.has(storage ?? LOCAL)) tokens.set(storage ?? LOCAL, new Map());
   const store = tokens.get(storage ?? LOCAL);
@@ -137,13 +139,13 @@ function playerToken(allocator, projectKey, storage, refused) {
     const stored = load(storage, projectKey);
     token = stored && stored !== refused
       ? { promise: Promise.resolve(stored), issued: stored }
-      : register(allocator, projectKey, storage, store);
+      : newToken(allocator, projectKey, storage, store);
     store.set(projectKey, token);
   }
   return token.promise;
 }
 
-function register(allocator, projectKey, storage, store) {
+function newToken(allocator, projectKey, storage, store) {
   const token = {};
   token.promise = post(allocator, 'player', { project_key: projectKey }).then(async (response) => {
     if (!response.ok) throw await requestError(response);
@@ -268,6 +270,30 @@ async function openRoom(transport, ticket, grant, { allocator, projectKey, stora
 
   // Safari has only createWritable. Older Chrome and Firefox have only writable.
   const datagrams = (transport.datagrams.createWritable?.() ?? transport.datagrams.writable).getWriter();
+  // The running `listPlayers` call and the records of its answer so far.
+  // `owed` counts the requests not yet answered, so a late answer to a call
+  // that gave up is never taken for the next call's.
+  let listing = null;
+  let listed = [];
+  let owed = 0;
+  const endListing = (error, players) => {
+    if (!listing) return;
+    const { resolve, reject, timer } = listing;
+    listing = null;
+    clearTimeout(timer);
+    if (error) reject(error);
+    else resolve(players);
+  };
+  const noList = () => endListing(new Error('The connection closed before the player list arrived.'));
+  closed.then(noList);
+  // The server lists this player last, which ends an answer.
+  const readList = (payload) => {
+    listed.push(...presence(payload));
+    if (listed.at(-1)?.player !== player.player) return;
+    const players = listed.map(({ player: id, name, arg: ping }) => ({ id, name, ping }));
+    listed = [];
+    if (--owed === 0) endListing(null, players);
+  };
   const player = {
     player: BigInt(grant.player),
     session: grant.session,
@@ -285,6 +311,20 @@ async function openRoom(transport, ticket, grant, { allocator, projectKey, stora
       requireBytes(payload);
       return writeMessage(datagrams, concat(u32(seq), payload));
     },
+    /** Everyone in the room, this player included, as `{ id, name, ping }`.
+     * `ping` is that player's round trip to the Chomu server in whole
+     * milliseconds. It is not the delay between two players. Rejects if the
+     * connection closes first or no answer comes within 5 seconds. */
+    listPlayers: () => {
+      if (!listing) {
+        listing = {};
+        listing.promise = new Promise((resolve, reject) => Object.assign(listing, { resolve, reject }));
+        listing.timer = setTimeout(() => endListing(new Error('The player list did not arrive in time.')), 5000);
+        owed++;
+        writer.write(concat(u32(1), [PRESENCE])).catch(noList);
+      }
+      return listing.promise;
+    },
     close: () => transport.close({ closeCode: 0, reason: '' }),
     /** Joins the same room again as this player, with the same name. If this
      * connection is still open, the new connection replaces it. Resolves to
@@ -292,7 +332,10 @@ async function openRoom(transport, ticket, grant, { allocator, projectKey, stora
     reconnect: () => join({ allocator, projectKey, storage, playerName, onFrame, onDatagram, session: grant.session }),
   };
   (async () => {
-    for (let frame; (frame = await frames.next()); ) deliver(onFrame, frame);
+    for (let frame; (frame = await frames.next()); ) {
+      if (owed && frame[0] === PRESENCE && frame[9] === LISTED) readList(frame.subarray(1));
+      else deliver(onFrame, frame);
+    }
   })();
   (async () => {
     const reader = transport.datagrams.readable.getReader();
@@ -328,8 +371,9 @@ async function writeMessage(writer, bytes) {
   }
 }
 
-/** Read player joins and leaves. arg is zero on join and the close code on
- * leave. A join can include a player name. */
+/** Read presence records: player joins and leaves, and the records of a
+ * player list. arg is zero on join, the close code on leave and the ping in
+ * a player list. A join or a player list record can include a player name. */
 export function presence(payload) {
   const view = new DataView(payload.buffer, payload.byteOffset, payload.byteLength);
   const records = [];

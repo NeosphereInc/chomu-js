@@ -36,19 +36,19 @@ function installHost(...answers) {
   return { frames, inputs };
 }
 
-// The mock Chomu API. Each registration gets the next token. Ticket and room
+// The mock Chomu API. Each player token request gets the next token. Ticket and room
 // calls get the given answers in order and are recorded with their token.
 function mockAllocator(t, ...answers) {
   const requests = [];
-  const registrations = [];
+  const tokenRequests = [];
   t.mock.method(globalThis, 'fetch', async (url, options) => {
     const headers = new Headers(options.headers);
     assert.equal(options.method, 'POST');
     assert.equal(headers.get('product'), 'chomu');
     if (url.endsWith('/chomu/player')) {
       assert.equal(headers.get('authorization'), null);
-      registrations.push(JSON.parse(options.body));
-      return Response.json({ token: `guest-${registrations.length}` }, { status: 201 });
+      tokenRequests.push(JSON.parse(options.body));
+      return Response.json({ token: `guest-${tokenRequests.length}` }, { status: 201 });
     }
     const next = answers[requests.length];
     assert.notEqual(next, undefined, 'unexpected request');
@@ -59,7 +59,7 @@ function mockAllocator(t, ...answers) {
     if (next instanceof Response) return next;
     return Response.json(next);
   });
-  return Object.assign(requests, { registrations });
+  return Object.assign(requests, { tokenRequests });
 }
 
 test('onFrame hears a frame that arrives with the join answer', async (t) => {
@@ -164,7 +164,7 @@ test('a room keeps its ID, player and early event handlers across reconnects', a
   }
   const url = 'https://api.chomu.ai/chomu/ticket';
   const token = 'Bearer guest-1';
-  assert.deepEqual(requests.registrations, [{ project_key: key }]);
+  assert.deepEqual(requests.tokenRequests, [{ project_key: key }]);
   assert.deepEqual([...requests], [
     { url, body: {}, zone: 'America/Los_Angeles', token },
     { url, body: { session: grant.session }, zone: null, token },
@@ -215,7 +215,7 @@ test('an absent or blank room ID cannot open a new room', async (t) => {
     await assert.rejects(client.joinRoom(id), /room ID/i);
   }
   assert.deepEqual([...requests], []);
-  assert.deepEqual(requests.registrations, []);
+  assert.deepEqual(requests.tokenRequests, []);
 });
 
 test('only a public create sends a room limit', async (t) => {
@@ -278,7 +278,7 @@ test('names are sent only when applicable, and a reconnect sends the name again'
   ]);
 });
 
-test('a player registers once per project key and a new page reuses the token from localStorage', async (t) => {
+test('a player gets one token per project key and a new page reuses the token from localStorage', async (t) => {
   installHost();
   const stored = new Map();
   globalThis.localStorage = { getItem: (name) => stored.get(name) ?? null, setItem: (name, value) => stored.set(name, value) };
@@ -287,7 +287,7 @@ test('a player registers once per project key and a new page reuses the token fr
   const key = projectKey();
   const other = projectKey();
   const client = new sdk.Chomu({ projectKey: key });
-  // Two first calls at once still register only once.
+  // Two first calls at once still get only one token.
   await Promise.all([client.createRoom(), client.listRooms()]);
   assert.deepEqual([...stored], [[`chomu:player:${key}`, 'guest-1']]);
   // A new page loads the SDK afresh and finds the stored token.
@@ -295,7 +295,7 @@ test('a player registers once per project key and a new page reuses the token fr
   await new page.Chomu({ projectKey: key }).joinRoom(grant.session);
   // Another game is another player.
   await new sdk.Chomu({ projectKey: other }).joinRoom(grant.session);
-  assert.deepEqual(requests.registrations, [{ project_key: key }, { project_key: other }]);
+  assert.deepEqual(requests.tokenRequests, [{ project_key: key }, { project_key: other }]);
   assert.deepEqual(requests.map((r) => r.token), ['Bearer guest-1', 'Bearer guest-1', 'Bearer guest-1', 'Bearer guest-2']);
 });
 
@@ -315,7 +315,7 @@ test('each tab keeps its own player across reconnects and reloads', async (t) =>
   // A reloaded tab loads the SDK afresh and finds its own stored token.
   const page = await import(`../chomu.js?tab=${key}`);
   await new page.Chomu({ projectKey: key, storage: one }).joinRoom(grant.session);
-  assert.deepEqual(requests.registrations, [{ project_key: key }, { project_key: key }]);
+  assert.deepEqual(requests.tokenRequests, [{ project_key: key }, { project_key: key }]);
   assert.deepEqual(requests.map((r) => r.token), [
     'Bearer guest-1', 'Bearer guest-2', 'Bearer guest-2', 'Bearer guest-2', 'Bearer guest-1',
   ]);
@@ -336,11 +336,11 @@ test('without storage the token lasts only as long as the page', async (t) => {
   await new sdk.Chomu({ projectKey: key }).joinRoom(grant.session);
   const page = await import(`../chomu.js?page=${key}`);
   await new page.Chomu({ projectKey: key }).joinRoom(grant.session);
-  assert.equal(requests.registrations.length, 2);
+  assert.equal(requests.tokenRequests.length, 2);
   assert.deepEqual(requests.map((r) => r.token), ['Bearer guest-1', 'Bearer guest-1', 'Bearer guest-2']);
 });
 
-test('a refused token is replaced by one new registration and a second refusal reaches the game', async (t) => {
+test('a refused token is replaced by one new token and a second refusal reaches the game', async (t) => {
   installHost();
   const refusal = () => new Response('Unauthorized', { status: 401 });
   const requests = mockAllocator(t, grant, refusal(), grant, refusal(), refusal());
@@ -348,12 +348,12 @@ test('a refused token is replaced by one new registration and a second refusal r
   await client.createRoom();
   const room = await client.joinRoom(grant.session);
   await assert.rejects(room.reconnect(), { status: 401 });
-  assert.equal(requests.registrations.length, 3);
+  assert.equal(requests.tokenRequests.length, 3);
   assert.deepEqual(requests.map((r) => r.token),
     ['Bearer guest-1', 'Bearer guest-1', 'Bearer guest-2', 'Bearer guest-2', 'Bearer guest-3']);
 });
 
-test('a refused token gives way to a newer one another tab stored, without a new registration', async (t) => {
+test('a refused token gives way to a newer one another tab stored, without a new token request', async (t) => {
   installHost();
   const stored = new Map();
   globalThis.localStorage = { getItem: (name) => stored.get(name) ?? null, setItem: (name, value) => stored.set(name, value) };
@@ -363,14 +363,14 @@ test('a refused token gives way to a newer one another tab stored, without a new
   const key = projectKey();
   const client = new sdk.Chomu({ projectKey: key });
   await client.createRoom();
-  // Another tab registered again and stored its token.
+  // Another tab got a new token and stored it.
   stored.set(`chomu:player:${key}`, 'guest-from-another-tab');
   await client.joinRoom(grant.session);
-  assert.equal(requests.registrations.length, 1);
+  assert.equal(requests.tokenRequests.length, 1);
   assert.deepEqual(requests.map((r) => r.token), ['Bearer guest-1', 'Bearer guest-1', 'Bearer guest-from-another-tab']);
 });
 
-test('a failed registration reaches the game, and the next call registers again', async (t) => {
+test('a failed token request reaches the game, and the next call asks again', async (t) => {
   installHost();
   let refuse = true;
   const tickets = [];
@@ -389,17 +389,19 @@ test('a failed registration reaches the game, and the next call registers again'
   assert.deepEqual(tickets, ['Bearer guest-1']);
 });
 
+// One presence record: [u64 player][u8 kind][u32 arg][u8 name length][name].
+function record(player, kind, arg, name = '') {
+  const bytes = new Uint8Array(14 + name.length);
+  const view = new DataView(bytes.buffer);
+  view.setBigUint64(0, player, true);
+  view.setUint8(8, kind);
+  view.setUint32(9, arg, true);
+  view.setUint8(13, name.length);
+  bytes.set(new TextEncoder().encode(name), 14);
+  return [...bytes];
+}
+
 test('presence reads each record with its name, or null for none', () => {
-  const record = (player, kind, arg, name = '') => {
-    const bytes = new Uint8Array(14 + name.length);
-    const view = new DataView(bytes.buffer);
-    view.setBigUint64(0, player, true);
-    view.setUint8(8, kind);
-    view.setUint32(9, arg, true);
-    view.setUint8(13, name.length);
-    bytes.set(new TextEncoder().encode(name), 14);
-    return [...bytes];
-  };
   const frame = Uint8Array.from([
     ...record(2n ** 64n - 1n, sdk.JOIN, 3, 'Ann, the 1st!'), ...record(7n, sdk.JOIN, 0), ...record(9n, sdk.LEAVE, 5),
   ]);
@@ -448,8 +450,8 @@ test('an allocator failure, a full game, another host refusal or malformed ticke
   // Malformed connection data is never a retryable room refusal.
   await assert.rejects(client.matchRoom(), { message: 'Could not connect to the room.' });
   assert.equal(requests.length, 4);
-  // Only a refused token registers the player again.
-  assert.equal(requests.registrations.length, 1);
+  // Only a refused token makes the player get a new one.
+  assert.equal(requests.tokenRequests.length, 1);
 });
 
 test('HTTP failures expose the status without copying response text', async (t) => {
@@ -558,4 +560,132 @@ test('writes after a connection failure expose only a game-facing message', asyn
   for (const operation of [room.send, room.input]) {
     await assert.rejects(operation(1, Uint8Array.of(3)), { message: 'Could not send the message.' });
   }
+});
+
+// A host that the test feeds by hand: `push` sends one presence frame of
+// records, and `asked` counts the player list requests it received.
+function installLiveHost() {
+  const host = { asked: 0 };
+  globalThis.WebTransport = class {
+    ready = Promise.resolve();
+    closed = new Promise((resolve, reject) => Object.assign(this, { close: resolve, fail: reject }));
+    datagrams = { readable: new ReadableStream(), writable: new WritableStream() };
+    constructor() { host.transport = this; }
+    async createBidirectionalStream() {
+      return {
+        readable: new ReadableStream({
+          start: (c) => {
+            c.enqueue(Uint8Array.of(0));
+            host.push = (...records) => {
+              const body = [255, ...records.flat()];
+              c.enqueue(Uint8Array.of(...new Uint8Array(Uint32Array.of(body.length).buffer), ...body));
+            };
+          },
+        }),
+        writable: new WritableStream({
+          write: (bytes) => { if (`${[...bytes]}` === '1,0,0,0,255') host.asked++; },
+        }),
+      };
+    }
+  };
+  return host;
+}
+const me = BigInt(grant.player);
+const LISTED = 3;
+const turn = () => new Promise((resolve) => setImmediate(resolve));
+
+test('listPlayers gives every player with its ping, from one frame that onFrame never sees', async (t) => {
+  const host = installLiveHost();
+  const timers = [t.mock.method(globalThis, 'setTimeout'), t.mock.method(globalThis, 'clearTimeout')];
+  const frames = [];
+  const room = await sdk.connect(grant, { onFrame: (channel, payload) => frames.push(sdk.presence(payload)) });
+  const listing = room.listPlayers();
+  await turn();
+  assert.equal(host.asked, 1);
+  host.push(record(7n, sdk.JOIN, 0, 'Bo'));
+  host.push(record(7n, LISTED, 48, 'Bo'), record(9n, LISTED, 0), record(me, LISTED, 12, 'Ann'));
+  host.push(record(9n, sdk.LEAVE, 0));
+  assert.deepEqual(await listing, [
+    { id: 7n, name: 'Bo', ping: 48 }, { id: 9n, name: null, ping: 0 }, { id: me, name: 'Ann', ping: 12 },
+  ]);
+  await turn();
+  assert.deepEqual(frames.flat().map(({ kind }) => kind), [sdk.JOIN, sdk.LEAVE]);
+  // The call left no timer behind.
+  const [set, clear] = timers.map((timer) => timer.mock.calls);
+  assert.equal(set.length, 1);
+  assert.deepEqual(clear.map((call) => call.arguments[0]), [set[0].result]);
+  // The next call asks again.
+  const again = room.listPlayers();
+  await turn();
+  host.push(record(me, LISTED, 13));
+  assert.deepEqual(await again, [{ id: me, name: null, ping: 13 }]);
+  assert.equal(host.asked, 2);
+});
+
+test('listPlayers waits for its own record when the answer takes several frames', async () => {
+  const host = installLiveHost();
+  const frames = [];
+  const room = await sdk.connect(grant, { onFrame: (...frame) => frames.push(frame) });
+  let players;
+  room.listPlayers().then((list) => { players = list; });
+  host.push(record(1n, LISTED, 5), record(2n, LISTED, 6));
+  host.push(record(3n, LISTED, 7));
+  await turn();
+  assert.equal(players, undefined);
+  host.push(record(4n, LISTED, 8), record(me, LISTED, 9));
+  await turn();
+  assert.deepEqual(players.map(({ id, ping }) => [id, ping]), [[1n, 5], [2n, 6], [3n, 7], [4n, 8], [me, 9]]);
+  assert.deepEqual(frames, []);
+});
+
+test('two listPlayers calls at once send one request and get the same answer', async () => {
+  const host = installLiveHost();
+  const room = await sdk.connect(grant);
+  const calls = [room.listPlayers(), room.listPlayers()];
+  await turn();
+  host.push(record(me, LISTED, 4));
+  const [first, second] = await Promise.all(calls);
+  assert.equal(first, second);
+  assert.equal(host.asked, 1);
+});
+
+test('listPlayers rejects when the room is closed or the connection is lost before the answer', async (t) => {
+  for (const end of ['close', 'fail']) {
+    const host = installLiveHost();
+    const clear = t.mock.method(globalThis, 'clearTimeout');
+    const room = await sdk.connect(grant);
+    const listing = room.listPlayers();
+    host.push(record(7n, LISTED, 1));
+    await turn();
+    if (end === 'close') room.close();
+    else host.transport.fail(new Error('private diagnostic'));
+    await assert.rejects(listing, { message: 'The connection closed before the player list arrived.' });
+    assert.equal(clear.mock.callCount(), 1);
+    clear.mock.restore();
+  }
+});
+
+test('listPlayers gives up after 5 seconds, and a late answer is not taken for the next call', async (t) => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const host = installLiveHost();
+  const room = await sdk.connect(grant);
+  const slow = room.listPlayers();
+  host.push(record(1n, LISTED, 5));
+  await turn();
+  t.mock.timers.tick(4999);
+  const waiting = room.listPlayers();
+  t.mock.timers.tick(1);
+  await assert.rejects(slow, { message: 'The player list did not arrive in time.' });
+  await assert.rejects(waiting, { message: 'The player list did not arrive in time.' });
+
+  // The rest of the first answer arrives after the next call has asked.
+  let players;
+  room.listPlayers().then((list) => { players = list; });
+  host.push(record(2n, LISTED, 6), record(me, LISTED, 7));
+  await turn();
+  assert.equal(players, undefined);
+  host.push(record(2n, LISTED, 8), record(me, LISTED, 9));
+  await turn();
+  assert.deepEqual(players, [{ id: 2n, name: null, ping: 8 }, { id: me, name: null, ping: 9 }]);
+  assert.equal(host.asked, 2);
 });
